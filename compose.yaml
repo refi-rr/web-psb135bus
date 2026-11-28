@@ -1,0 +1,25 @@
+services:
+  lintas135:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: lintas135-web:latest
+    container_name: lintas135-web
+    restart: unless-stopped
+    ports:
+      - "5006:5006"
+    environment:
+      PORT: "5006"
+      POSTGRES_USER: sysadmin
+      POSTGRES_PASSWORD: Woles123pebe!
+      POSTGRES_DB: psb135
+      ADMIN_USERNAME: sysadmin
+      ADMIN_PASSWORD: Woles123pebe!
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:5006}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY: ${TRUST_PROXY:-false}
+    volumes:
+      - lintas135_postgres:/var/lib/postgresql/data
+
+volumes:
+  lintas135_postgres:
