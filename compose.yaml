@@ -7,7 +7,7 @@ services:
     container_name: lintas135-web
     restart: unless-stopped
     ports:
-      - "5006:5006"
+      - "8101:5006"
     environment:
       PORT: "5006"
       POSTGRES_USER: sysadmin
