@@ -1,0 +1,103 @@
+# .github/workflows/deploy.yml
+name: Deploy lms-hub to RHEL
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  # ============================================================
+  # JOB 1: SECURITY SCAN
+  #  - Secret (Gitleaks) : REPORT-ONLY sementara (keputusan risiko sadar)
+  #  - CVE & misconfig   : TETAP BLOCKING
+  # ============================================================
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history untuk Gitleaks)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Secret Scanning (Gitleaks) - report only
+        run: |
+          docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:latest \
+            detect --source=/repo --redact \
+            --report-format json --report-path /repo/gitleaks-report.json \
+            --exit-code 0
+          [ -s gitleaks-report.json ] || echo '[]' > gitleaks-report.json
+          COUNT=$(jq length gitleaks-report.json)
+          echo "::warning title=Secret findings (report-only)::${COUNT} secret tercatat di artifact gitleaks-report.json; gate warn-only sampai rotasi selesai"
+          jq -r '.[] | "  \(.RuleID)  \(.File):\(.StartLine)  commit=\(.Commit[0:7])"' gitleaks-report.json
+
+      - name: CVE & Misconfig Scan (Trivy fs) - blocking
+        if: always()
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo aquasec/trivy:latest fs \
+            --scanners vuln,misconfig \
+            --severity HIGH,CRITICAL --ignore-unfixed \
+            --format table --output /repo/trivy-fs.txt --exit-code 1 .
+
+      - name: Upload scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: security-reports
+          path: |
+            gitleaks-report.json
+            trivy-fs.txt
+
+  # ============================================================
+  # JOB 2: DEPLOY + IMAGE SCAN + VERIFY + ROLLBACK
+  # ============================================================
+  deploy:
+    name: Deploy to RHEL
+    needs: security-scan
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-lms-hub
+      cancel-in-progress: false
+    steps:
+      - name: Deploy + Scan Image + Verify
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SERVER_SSH_KEY }}
+          port: ${{ secrets.SERVER_PORT }}
+          script: |
+            set -eu
+            cd /opt/stacks/web_psb135bus
+
+            PREV_COMMIT=$(git rev-parse HEAD)
+            echo ">> Pull latest code..."
+            git fetch origin main
+            git reset --hard origin/main
+
+            echo ">> Build image..."
+            docker compose build
+
+            echo ">> Scan container image(s)..."
+            for img in $(docker compose config --images); do
+              echo "   scanning: $img"
+              docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+                aquasec/trivy:latest image \
+                --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$img"
+            done
+
+            echo ">> Deploy + wait healthy..."
+            if ! docker compose up -d --remove-orphans --wait --wait-timeout 120; then
+              echo ">> Service tidak healthy. Rollback ke $PREV_COMMIT"
+              docker compose logs --tail=50
+              git reset --hard "$PREV_COMMIT"
+              docker compose up -d --build --remove-orphans --wait --wait-timeout 120
+              exit 1
+            fi
+
+            docker image prune -f
+            echo ">> Deploy SUKSES: $(git rev-parse --short HEAD)"
