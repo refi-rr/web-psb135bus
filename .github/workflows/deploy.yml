@@ -1,5 +1,5 @@
 # .github/workflows/deploy.yml
-name: Deploy lms-hub to RHEL
+name: Deploy web-psb135bus to RHEL
 
 on:
   push:
